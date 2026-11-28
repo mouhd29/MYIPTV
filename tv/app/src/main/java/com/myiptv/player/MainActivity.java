@@ -26,7 +26,13 @@ public class MainActivity extends AppCompatActivity {
     private Bitmap backgroundPhoto;
     private String lastFocusedUrl="";
     private boolean busy=false,home=true;private int page=0;
-    private RecyclerView grid;private LinearLayout categories;private TextView status,count;private Cards adapter;
+    private androidx.media3.exoplayer.ExoPlayer livePlayer;
+    private androidx.media3.ui.PlayerView liveView;
+    private ImageView detailPoster;
+    private TextView liveTitle,liveInfo,playSelected;
+    private Channel selectedLive;
+    private boolean browserFavorites=false;
+    private RecyclerView grid;private LinearLayout categories;private TextView status,count;private RecyclerView.Adapter<?> adapter;
     private boolean ar(){return getPreferences(0).getBoolean("arabic",false);}
     private String tr(String en,String arabic){return ar()?arabic:en;}
     private String label(String s){switch(s){case "Live TV":return tr("Live TV","البث المباشر");case "Movies":return tr("Movies","الأفلام");case "Series":return tr("Series","المسلسلات");case "Favorites":return tr("Favorites","المفضلة");case "Continue Watching":return tr("Continue Watching","متابعة المشاهدة");default:return tr("Recently Added","المضاف حديثاً");}}
@@ -49,7 +55,9 @@ public class MainActivity extends AppCompatActivity {
         if(home)build();else{render();restoreCardFocus();}
     }
     private void build(){
+        releaseLivePreview();selectedLive=null;
         applyTheme();
+        if(!home&&(tab.equals("Live TV")||tab.equals("Movies")||tab.equals("Series"))){buildMediaBrowser();return;}
         if(home){showHome();return;}
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(32),dp(16),dp(32),dp(12));root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff19264a,BG,0xff07090e}));root.setLayoutDirection(ar()?View.LAYOUT_DIRECTION_RTL:View.LAYOUT_DIRECTION_LTR);setScreen(root);
         FrameLayout header=new FrameLayout(this);root.addView(header,new LinearLayout.LayoutParams(-1,dp(92)));
@@ -75,6 +83,61 @@ public class MainActivity extends AppCompatActivity {
         search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int before,int c){query=s.toString();page=0;render();}public void afterTextChanged(Editable e){}});
         filters();render();if(active!=null)active.requestFocus();
     }
+    private void buildMediaBrowser(){
+        BG=0xff132b59;PANEL=0xff2856a2;ACCENT=0xffe6ef78;
+        LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(12),dp(8),dp(12),dp(8));root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff12285c,0xff245cc1}));root.setLayoutDirection(ar()?View.LAYOUT_DIRECTION_RTL:View.LAYOUT_DIRECTION_LTR);setScreen(root);
+        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);root.addView(header,new LinearLayout.LayoutParams(-1,dp(52)));
+        TextView brand=text("MY IPTV",22,Color.WHITE);brand.setTypeface(null,Typeface.BOLD);header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
+        TextView section=text(label(tab),16,ACCENT);section.setPadding(dp(14),0,dp(14),0);header.addView(section);
+        add(header,button(tr("Home","الرئيسية"),()->{home=true;build();}),-2,dp(44));
+        add(header,button(tr("+ Add Playlist","+ إضافة قائمة"),this::addPlaylist),-2,dp(44));
+        add(header,button(tr("My Playlists","قوائمي"),this::showPlaylists),-2,dp(44));
+        LinearLayout body=new LinearLayout(this);root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout rail=new LinearLayout(this);rail.setOrientation(1);rail.setBackground(bg(0xff152a4b,false));add(body,rail,dp(52),-1);
+        add(rail,button("⌂",()->{home=true;build();}),-1,dp(46));rail.getChildAt(0).setContentDescription(tr("Home","الرئيسية"));
+        add(rail,button("★",()->{browserFavorites=!browserFavorites;category="";page=0;filters();render();}),-1,dp(46));rail.getChildAt(1).setContentDescription(label("Favorites"));
+        add(rail,button("▶",this::openSelectedLive),-1,dp(46));rail.getChildAt(2).setContentDescription(tr("Full screen","ملء الشاشة"));
+        add(rail,button("⚙",this::showPlaylists),-1,dp(46));rail.getChildAt(3).setContentDescription(tr("My Playlists","قوائمي"));
+        for(String sectionName:new String[]{"Live TV","Movies","Series"}){TextView nav=button(sectionName.equals("Live TV")?"TV":sectionName.equals("Movies")?"VOD":"SER",()->showSection(sectionName));nav.setTextColor(tab.equals(sectionName)?ACCENT:Color.WHITE);nav.setContentDescription(label(sectionName));add(rail,nav,-1,dp(44));}
+        ScrollView categoryScroll=new ScrollView(this);categories=new LinearLayout(this);categories.setOrientation(1);categories.setPadding(dp(4),dp(4),dp(4),dp(4));categoryScroll.setBackground(bg(0xff1b4082,false));categoryScroll.addView(categories);
+        LinearLayout.LayoutParams categorySize=new LinearLayout.LayoutParams(0,-1,.9f);categorySize.setMargins(dp(5),0,dp(5),0);body.addView(categoryScroll,categorySize);
+        LinearLayout middle=new LinearLayout(this);middle.setOrientation(1);middle.setPadding(dp(4),dp(4),dp(4),dp(4));middle.setBackground(bg(0xff1b4082,false));body.addView(middle,new LinearLayout.LayoutParams(0,-1,1.15f));
+        EditText search=new EditText(this);search.setSingleLine(true);search.setTextColor(Color.WHITE);search.setTextSize(14);search.setHintTextColor(MUTED);search.setHint(tr("Search titles","بحث العناوين"));search.setText(query);middle.addView(search,new LinearLayout.LayoutParams(-1,dp(46)));
+        grid=new RecyclerView(this);grid.setLayoutManager(new LinearLayoutManager(this));adapter=new BrowserRows();grid.setAdapter(adapter);middle.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout pages=new LinearLayout(this);middle.addView(pages);
+        add(pages,button("‹",()->{if(page>0){page--;render();}}),dp(42),dp(42));
+        count=text("",11,Color.WHITE);count.setGravity(Gravity.CENTER);pages.addView(count,new LinearLayout.LayoutParams(0,dp(42),1));
+        add(pages,button("›",()->{if((page+1)*60<filtered().size()){page++;render();}}),dp(42),dp(42));
+        LinearLayout right=new LinearLayout(this);right.setOrientation(1);right.setPadding(dp(8),dp(4),dp(4),dp(4));LinearLayout.LayoutParams rightSize=new LinearLayout.LayoutParams(0,-1,1.3f);rightSize.setMargins(dp(4),0,0,0);body.addView(right,rightSize);
+        liveView=new androidx.media3.ui.PlayerView(this);liveView.setUseController(false);liveView.setShowBuffering(androidx.media3.ui.PlayerView.SHOW_BUFFERING_WHEN_PLAYING);right.addView(liveView,new LinearLayout.LayoutParams(-1,dp(170)));liveView.setVisibility(tab.equals("Live TV")?View.VISIBLE:View.GONE);
+        detailPoster=new ImageView(this);detailPoster.setScaleType(ImageView.ScaleType.FIT_CENTER);detailPoster.setImageResource(R.drawable.myiptv_logo);right.addView(detailPoster,new LinearLayout.LayoutParams(-1,dp(170)));detailPoster.setVisibility(tab.equals("Live TV")?View.GONE:View.VISIBLE);
+        playSelected=button(tab.equals("Series")?tr("Choose Episodes","اختيار الحلقات"):tr("Open Full Screen","فتح ملء الشاشة"),this::openSelectedLive);add(right,playSelected,-1,dp(44));
+        liveTitle=text(tr("Select a title","اختر عنواناً"),18,ACCENT);liveTitle.setTypeface(null,Typeface.BOLD);liveTitle.setMaxLines(2);right.addView(liveTitle);
+        liveInfo=text(tr("Select a title to see its preview or details. Hold OK to update Favorites.","اختر عنواناً للمعاينة أو التفاصيل. اضغط مطولاً على موافق لتحديث المفضلة."),13,Color.WHITE);liveInfo.setPadding(0,dp(12),0,dp(12));right.addView(liveInfo);
+        status=text("",11,MUTED);root.addView(status);TextView website=text(connection.optString("name")+" • www.miptv.me",12,ACCENT);website.setGravity(Gravity.CENTER);root.addView(website);
+        search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence t,int a,int c,int f){}public void onTextChanged(CharSequence t,int a,int b,int c){query=t.toString();page=0;render();}public void afterTextChanged(Editable e){}});
+        filters();render();if(categories.getChildCount()>0)categories.getChildAt(0).requestFocus();
+    }
+    private void openSelectedLive(){if(selectedLive==null){Toast.makeText(this,tr("Select a title first","اختر عنواناً أولاً"),Toast.LENGTH_SHORT).show();return;}open(selectedLive);}
+    private void previewLive(Channel channel){
+        releaseLivePreview();selectedLive=channel;liveTitle.setText(channel.name);
+        if(!tab.equals("Live TV")){
+            WatchHistory.Entry entry=history.forCard(connection.optString("id"),channel);
+            liveInfo.setText(channel.group+"\n"+(entry==null?tr("Ready to watch","جاهز للمشاهدة"):entry.done()?tr("Watched","تمت المشاهدة"):tr("Continue at ","تابع من ")+ProgressPolicy.time(entry.position())));
+            detailPoster.setTag(channel.logo);detailPoster.setImageResource(R.drawable.myiptv_logo);
+            if(channel.logo.startsWith("http"))images.execute(()->{try{HttpURLConnection image=(HttpURLConnection)new URL(channel.logo).openConnection();image.setConnectTimeout(5000);image.setReadTimeout(5000);byte[] bytes;try{bytes=photoBytes(image.getInputStream());}finally{image.disconnect();}Bitmap cover=decodePhoto(bytes);runOnUiThread(()->{if(!isDestroyed()&&channel.logo.equals(detailPoster.getTag()))detailPoster.setImageBitmap(cover);});}catch(Exception ignored){}});
+            adapter.notifyDataSetChanged();return;
+        }
+        liveInfo.setText(tr("Connecting…","جارٍ الاتصال…"));
+        livePlayer=new androidx.media3.exoplayer.ExoPlayer.Builder(this).build();liveView.setPlayer(livePlayer);
+        livePlayer.addListener(new androidx.media3.common.Player.Listener(){
+            @Override public void onPlaybackStateChanged(int state){if(liveInfo==null)return;if(state==androidx.media3.common.Player.STATE_READY)liveInfo.setText(tr("Live preview • Open Full Screen to watch","معاينة مباشرة • اختر ملء الشاشة للمشاهدة"));else if(state==androidx.media3.common.Player.STATE_BUFFERING)liveInfo.setText(tr("Buffering…","جارٍ التحميل…"));}
+            @Override public void onPlayerError(androidx.media3.common.PlaybackException error){if(liveInfo!=null)liveInfo.setText(tr("Preview unavailable. Select the channel to retry, or open full screen. ","المعاينة غير متاحة. اختر القناة لإعادة المحاولة أو افتح ملء الشاشة. ")+error.getErrorCodeName());}
+        });
+        livePlayer.setMediaItem(androidx.media3.common.MediaItem.fromUri(channel.url));livePlayer.prepare();livePlayer.play();adapter.notifyDataSetChanged();
+    }
+    private void releaseLivePreview(){if(livePlayer!=null){androidx.media3.exoplayer.ExoPlayer previous=livePlayer;livePlayer=null;if(liveView!=null)liveView.setPlayer(null);previous.release();}}
+    @Override protected void onPause(){releaseLivePreview();if(liveInfo!=null)liveInfo.setText(tr("Preview paused. Select a channel to play.","المعاينة متوقفة. اختر قناة للتشغيل."));super.onPause();}
     private TextView primaryAction(String label,Runnable action){
         TextView control=button(label,action);control.setTypeface(null,Typeface.BOLD);
         control.setBackground(primarySurface(false));
@@ -175,14 +238,52 @@ public class MainActivity extends AppCompatActivity {
     private void showSection(String kind){home=false;tab=kind;category="";query="";page=0;lastFocusedUrl="";build();}
     private void replayLogo(){startActivity(new Intent(this,LogoRevealActivity.class).putExtra("preview",true).putExtra("arabic",ar()));}
     private GradientDrawable homeTile(int accent,boolean focused){GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{focused?themeTop():PANEL,BG});d.setCornerRadius(dp(20));d.setStroke(dp(focused?3:1),focused?accent:0xff34455b);return d;}
-    private boolean matches(Channel c){return tab.equals("Favorites")?favorites.contains(identity(c.url)):tab.equals("Recently Added")?recent.contains(identity(c.url)):tab.equals(c.type);}
-    private void filters(){categories.removeAllViews();LinkedHashSet<String> names=new LinkedHashSet<>();names.add("");for(Channel c:channels)if(matches(c))names.add(c.group);if(tab.equals("Continue Watching"))for(WatchHistory.Entry e:history.continuing(connection.optString("id")))names.add(e.channel().group);for(String g:names){TextView b=button(g.isEmpty()?tr("All categories","كل التصنيفات"):g,()->{category=g;page=0;for(int k=0;k<categories.getChildCount();k++)((TextView)categories.getChildAt(k)).setTextColor(g.equals(categories.getChildAt(k).getTag())?ACCENT:MUTED);render();});b.setTag(g);b.setMaxLines(2);b.setTextColor(category.equals(g)?ACCENT:MUTED);add(categories,b,-1,-2);}}
+    private boolean matches(Channel c){return tab.equals("Favorites")?favorites.contains(identity(c.url)):tab.equals("Recently Added")?recent.contains(identity(c.url)):tab.equals(c.type)&&(!browserFavorites||favorites.contains(identity(c.url)));}
+    private void filters(){
+        categories.removeAllViews();LinkedHashMap<String,Integer> groups=new LinkedHashMap<>();groups.put("",0);
+        for(Channel channel:channels)if(matches(channel)){groups.put("",groups.get("")+1);groups.put(channel.group,groups.getOrDefault(channel.group,0)+1);}
+        if(tab.equals("Continue Watching"))for(WatchHistory.Entry entry:history.continuing(connection.optString("id"))){String group=entry.channel().group;groups.put(group,groups.getOrDefault(group,0)+1);}
+        for(String name:groups.keySet()){
+            TextView item=button((name.isEmpty()?tr("All categories","كل التصنيفات"):name)+"\n"+tr("Total: ","العدد: ")+groups.get(name),()->{category=name;page=0;filters();render();for(int index=0;index<categories.getChildCount();index++)if(name.equals(categories.getChildAt(index).getTag())){categories.getChildAt(index).requestFocus();break;}});
+            item.setTag(name);item.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);item.setMaxLines(3);
+            final boolean active=name.equals(category);item.setBackground(bg(active?0xffe6ef78:PANEL,false));item.setTextColor(active?0xff172342:Color.WHITE);
+            item.setOnFocusChangeListener((v,focused)->{v.setBackground(bg(active||focused?0xffe6ef78:PANEL,focused));item.setTextColor(active||focused?0xff172342:Color.WHITE);});
+            add(categories,item,-1,dp(68));
+        }
+    }
     private ArrayList<Channel> filtered(){
         ArrayList<Channel> pool=new ArrayList<>(),out=new ArrayList<>();
         if(tab.equals("Continue Watching")){for(WatchHistory.Entry e:history.continuing(connection.optString("id")))pool.add(e.channel());}else pool.addAll(channels);
         String q=query.toLowerCase(Locale.ROOT);for(Channel c:pool)if((tab.equals("Continue Watching")||matches(c))&&(category.isEmpty()||category.equals(c.group))&&(c.name+" "+c.group).toLowerCase(Locale.ROOT).contains(q))out.add(c);return out;
     }
     private void render(){if(adapter==null)return;ArrayList<Channel> all=filtered();if(page*60>=all.size())page=0;shown.clear();shown.addAll(all.subList(Math.min(page*60,all.size()),Math.min((page+1)*60,all.size())));adapter.notifyDataSetChanged();grid.scrollToPosition(0);count.setText(all.size()+tr(" titles"," عنوان")+" · "+(page+1)+"/"+Math.max(1,(all.size()+59)/60));if(!busy)status.setText(channels.isEmpty()?tr("Open Playlists to add Xtream Codes, M3U or a direct stream.","افتح قوائم التشغيل لإضافة إكستريم أو M3U أو رابط بث مباشر."):all.isEmpty()?tr("No matching titles in this section.","لا توجد عناوين في هذا القسم."):tr("Select to play • Hold OK for favorites","اختر للتشغيل • اضغط مطولاً على موافق للمفضلة"));}
+    private class Row extends RecyclerView.ViewHolder {
+        TextView title,meta,number;ProgressBar progress;
+        Row(LinearLayout view,TextView title,TextView meta,TextView number,ProgressBar progress){super(view);this.title=title;this.meta=meta;this.number=number;this.progress=progress;}
+    }
+    private class BrowserRows extends RecyclerView.Adapter<Row>{
+        public int getItemCount(){return shown.size();}
+        public Row onCreateViewHolder(ViewGroup parent,int kind){
+            LinearLayout row=new LinearLayout(MainActivity.this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(9),dp(6),dp(9),dp(6));row.setFocusable(true);
+            RecyclerView.LayoutParams params=new RecyclerView.LayoutParams(-1,dp(68));params.setMargins(0,0,0,dp(4));row.setLayoutParams(params);
+            LinearLayout info=new LinearLayout(MainActivity.this);info.setOrientation(1);row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
+            TextView title=text("",14,Color.WHITE);title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);info.addView(title);
+            TextView meta=text("",10,MUTED);meta.setSingleLine(true);meta.setEllipsize(TextUtils.TruncateAt.END);info.addView(meta);
+            ProgressBar progress=new ProgressBar(MainActivity.this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(1000);info.addView(progress,new LinearLayout.LayoutParams(-1,dp(3)));
+            TextView number=text("",11,Color.WHITE);number.setGravity(Gravity.CENTER);number.setBackground(bg(0xff159cd2,false));row.addView(number,new LinearLayout.LayoutParams(dp(36),dp(30)));
+            return new Row(row,title,meta,number,progress);
+        }
+        private void paint(Row holder,Channel channel,boolean focus){
+            boolean selected=focus||selectedLive!=null&&selectedLive.url.equals(channel.url);holder.itemView.setBackground(bg(selected?0xffe6ef78:PANEL,focus));holder.title.setTextColor(selected?0xff172342:Color.WHITE);holder.meta.setTextColor(selected?0xff31405b:0xffc6d9f0);
+        }
+        public void onBindViewHolder(Row holder,int index){
+            Channel channel=shown.get(index);holder.title.setText(titleFor(channel));holder.number.setText(String.valueOf(page*60+index+1));
+            WatchHistory.Entry watched=history.forCard(connection.optString("id"),channel);holder.meta.setText(watched==null?channel.group:watched.done()?tr("Watched","تمت المشاهدة"):tr("Resume at ","تابع من ")+ProgressPolicy.time(watched.position()));
+            holder.progress.setVisibility(watched==null?View.GONE:View.VISIBLE);holder.progress.setProgress(watched==null?0:watched.done()?1000:watched.duration()>0?(int)Math.min(1000,watched.position()*1000/watched.duration()):20);
+            paint(holder,channel,holder.itemView.hasFocus());holder.itemView.setOnFocusChangeListener((v,f)->{paint(holder,channel,f);if(f)lastFocusedUrl=channel.url;});
+            holder.itemView.setOnClickListener(v->previewLive(channel));holder.itemView.setOnLongClickListener(v->{if(!favorites.add(identity(channel.url)))favorites.remove(identity(channel.url));getPreferences(0).edit().putStringSet("favorites",new HashSet<>(favorites)).apply();notifyDataSetChanged();return true;});
+        }
+    }
     private class Holder extends RecyclerView.ViewHolder {ImageView image;TextView title,subtitle;ProgressBar progress;Holder(LinearLayout v,ImageView i,TextView t,TextView s,ProgressBar p){super(v);image=i;title=t;subtitle=s;progress=p;}}
     private class Cards extends RecyclerView.Adapter<Holder>{
         public int getItemCount(){return shown.size();}
